@@ -5,8 +5,10 @@
     "js"
   ],
   "scripts": {
-    "test": "npm run test:js && npm run test:rust",
+    "test": "npm run test:js && npm run test:rust && npm run test:conformance",
     "test:js": "npm --workspace js test",
-    "test:rust": "cargo test"
+    "test:rust": "cargo test",
+    "test:conformance": "cargo build --quiet --bin reptree-peer && vitest run --config conformance/vitest.config.ts",
+    "conformance:record": "cargo build --quiet --bin reptree-peer && RECORD_FIXTURES=1 vitest run --config conformance/vitest.config.ts conformance/record.test.ts"
   }
 }
