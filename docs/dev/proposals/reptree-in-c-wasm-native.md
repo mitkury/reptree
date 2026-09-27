@@ -11,7 +11,7 @@ This proposal focuses on a **C “core engine”** that is storage-aware, memory
 
 Related proposals:
 - `docs/dev/proposals/big-trees/big-trees.md` (page data off-heap / into stores)
-- `docs/dev/proposals/big-trees/reptree-in-rust.md` (thin JS API + native core)
+- `docs/dev/proposals/reptree-in-rust.md` (Rust port of the same CRDT, with a JS/Rust conformance suite)
 - `docs/dev/proposals/reptree-nodes-with-lots-of-children.md` (large child lists)
 - `docs/dev/proposals/async-move-ops-background-fetching.md` (streaming ops in the background)
 - `docs/dev/proposals/ids-optimization.md` (ID interning)
