@@ -36,6 +36,8 @@ export const PEER_IDS = ['peer-x', 'peer_y', 'Alice', 'alice', 'b'];
 // Property values that stress JSON handling across the two languages.
 const VALUES: unknown[] = [
   'plain', '', 'ünïcödé 🌳', 'with "quotes" and \\ and \n', 0, -1, 42, 0.1, -2.5e-7, 1e21, 9007199254740991,
+  // Floats that need all 17 significant digits; a parser that isn't correctly rounded gets them wrong.
+  1.8448356950295242, -11.530712999999999, 0.30000000000000004, -3.5083546492674403e-15, { p: [0.29101599999999994, 5e-324] },
   true, false, null, [], [1, 'two', null, [3]], {}, { nested: { deep: [true, { x: 1.5 }] } }, { '': 'empty key', 'a@b': 1 },
 ];
 const KEYS = ['name', 'size', 'tags', 'k@1', 'ключ', '_c'];

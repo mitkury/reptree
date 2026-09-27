@@ -254,3 +254,15 @@ fn creating_under_a_missing_parent_fails_without_leaving_ops_behind() {
     assert!(tree.pop_local_ops().is_empty());
     assert_eq!(tree.node_ids().count(), nodes);
 }
+
+#[test]
+fn floats_survive_a_round_trip_exactly() {
+    // These need all 17 significant digits. JS writes the shortest form that reads back exactly.
+    for text in ["1.8448356950295242", "-11.530712999999999", "0.30000000000000004", "-3.5083546492674403e-15", "5e-324"] {
+        let json = format!(r#"{{"id":{{"counter":1,"peerId":"a"}},"targetId":"n","key":"k","value":{text},"transient":false}}"#);
+        let op: Op = serde_json::from_str(&json).unwrap();
+        let Op::SetProperty(set) = &op else { panic!("not a property op") };
+        assert_eq!(set.value.as_ref().unwrap().as_f64().unwrap(), text.parse::<f64>().unwrap(), "{text} parsed inexactly");
+        assert_eq!(serde_json::to_string(&op).unwrap(), json, "{text} did not round-trip");
+    }
+}
