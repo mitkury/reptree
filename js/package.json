@@ -1,0 +1,52 @@
+{
+  "name": "reptree",
+  "version": "1.0.2",
+  "description": "A tree data structure using CRDTs for seamless replication between peers",
+  "main": "dist/index.cjs",
+  "module": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "prebuild": "rm -rf dist",
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "pretest": "npm run build",
+    "test": "vitest",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "crdt",
+    "tree",
+    "data-structure",
+    "replication"
+  ],
+  "author": "Dmitry Kury (d@dkury.com)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mitkury/reptree.git"
+  },
+  "homepage": "https://github.com/mitkury/reptree#readme",
+  "bugs": {
+    "url": "https://github.com/mitkury/reptree/issues"
+  },
+  "devDependencies": {
+    "ts-node": "^10.9.1",
+    "tsup": "^8.0.1",
+    "typescript": "^5.2.2",
+    "vitest": "^1.0.0",
+    "zod": "^4.0.0"
+  },
+  "dependencies": {}
+}
