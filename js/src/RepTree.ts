@@ -207,20 +207,18 @@ export class RepTree {
   }
 
   newNode(parentId: string, props: Record<string, NodePropertyType> | object | null = null): Node {
+    this.assertParentExists(parentId);
     const typedProps = props as Record<string, NodePropertyType> | null;
     const nodeId = this.newNodeInternalWithUUID(parentId);
     if (typedProps) {
       this.setNodeProperties(nodeId, typedProps);
     }
 
-    const node = this.state.getNode(nodeId);
-    if (!node) {
-      throw new Error('Failed to create node');
-    }
-    return new Node(this, node);
+    return new Node(this, this.state.getNode(nodeId)!);
   }
 
   newNamedNode(parentId: string, name: string, props: Record<string, NodePropertyType> | object | null = null): Node {
+    this.assertParentExists(parentId);
     const typedProps = props as Record<string, NodePropertyType> | null;
     const nodeId = this.newNodeInternalWithUUID(parentId);
     if (typedProps) {
@@ -228,11 +226,14 @@ export class RepTree {
     }
     this.setNodeProperty(nodeId, 'name', name);
 
-    const node = this.state.getNode(nodeId);
-    if (!node) {
-      throw new Error('Failed to create named node');
+    return new Node(this, this.state.getNode(nodeId)!);
+  }
+
+  /** Checked before creating anything, so a failed create leaves no ops behind. */
+  private assertParentExists(parentId: string) {
+    if (!this.state.getNode(parentId)) {
+      throw new Error(`Parent node ${parentId} not found`);
     }
-    return new Node(this, node);
   }
 
   moveNode(nodeId: string, parentId: string) {

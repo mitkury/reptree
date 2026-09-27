@@ -42,4 +42,16 @@ describe('op order', () => {
     expect(used.has(key(move))).toBe(false);
     expect(used.has(key(prop))).toBe(false);
   });
+
+  test('creating a node under a missing parent throws without leaving ops behind', () => {
+    const tree = new RepTree('a');
+    tree.createRoot();
+    tree.popLocalOps();
+    const nodeCount = tree.getAllNodes().length;
+
+    expect(() => tree.newNode('not-here')).toThrow(/parent node not-here not found/i);
+    expect(() => tree.newNamedNode('not-here', 'x')).toThrow(/parent node not-here not found/i);
+    expect(tree.popLocalOps()).toEqual([]);
+    expect(tree.getAllNodes().length).toBe(nodeCount);
+  });
 });
