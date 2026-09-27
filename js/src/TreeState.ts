@@ -53,10 +53,15 @@ export class TreeState {
         }
       }
 
+      // The children payload is built now, once, from the tree as it is at delivery.
+      const childrenEvent: NodeChildrenChangeEvent | null = lastChildrenEvent
+        ? { type: 'children', nodeId, children: this.getChildren(nodeId) }
+        : null;
+
       // Combine all events with move and children events first
       const filteredEvents = [
         ...(lastMoveEvent ? [lastMoveEvent] : []),
-        ...(lastChildrenEvent ? [lastChildrenEvent] : []),
+        ...(childrenEvent ? [childrenEvent] : []),
         ...propertyEventsByKey.values()
       ];
 
@@ -108,31 +113,19 @@ export class TreeState {
 
     node.parentId = newParentId;
 
-    let childrenInNewParent: string[] | null = null;
-    let childrenInOldParent: string[] | null = null;
-
-    // Update children arrays in nodes
-    if (prevParentId) {
-      const oldParentNode = this.getNode(prevParentId);
-      if (oldParentNode) {
-        oldParentNode.children = oldParentNode.children.filter(child => child !== nodeId);
-        childrenInOldParent = oldParentNode.children;
-      } else {
-        console.error(`Old parent node not found for ${prevParentId}`);
-      }
+    const oldParentNode = prevParentId ? this.getNode(prevParentId) : undefined;
+    if (oldParentNode) {
+      oldParentNode.children = oldParentNode.children.filter(child => child !== nodeId);
+    } else if (prevParentId) {
+      console.error(`Old parent node not found for ${prevParentId}`);
     }
 
-    if (newParentId !== null) {
-      const newParentNode = this.nodes.get(newParentId);
-      if (newParentNode) {
-        newParentNode.children.push(nodeId);
-        childrenInNewParent = newParentNode.children;
-      } else {
-        console.error(`New parent node not found for ${newParentId}`);
-      }
+    const newParentNode = newParentId !== null ? this.getNode(newParentId) : undefined;
+    if (newParentNode) {
+      newParentNode.children.push(nodeId);
+    } else if (newParentId !== null) {
+      console.error(`New parent node not found for ${newParentId}`);
     }
-
-    // We notify the listeners in the end so that they have the final state of the tree
 
     this.notifyChange({
       type: 'move',
@@ -140,22 +133,8 @@ export class TreeState {
       oldParentId: prevParentId,
       newParentId,
     } as NodeMoveEvent);
-
-    if (childrenInNewParent !== null && newParentId !== null) {
-      this.notifyChange({
-        type: 'children',
-        nodeId: newParentId,
-        children: childrenInNewParent.map(id => this.nodes.get(id)!),
-      } as NodeChildrenChangeEvent);
-    }
-
-    if (childrenInOldParent !== null && prevParentId) {
-      this.notifyChange({
-        type: 'children',
-        nodeId: prevParentId,
-        children: childrenInOldParent.map(id => this.nodes.get(id)!),
-      } as NodeChildrenChangeEvent);
-    }
+    if (newParentNode) this.notifyChildrenChanged(newParentNode.id);
+    if (oldParentNode) this.notifyChildrenChanged(oldParentNode.id);
 
     return node;
   }
@@ -175,12 +154,9 @@ export class TreeState {
       value,
     } as NodePropertyChangeEvent);
 
+    // A property change can reorder the parent's children (they sort by `_c`).
     if (node.parentId !== null) {
-      this.notifyChange({
-        type: 'children',
-        nodeId: node.parentId,
-        children: this.getChildren(node.parentId),
-      } as NodeChildrenChangeEvent);
+      this.notifyChildrenChanged(node.parentId);
     }
   }
 
@@ -218,7 +194,21 @@ export class TreeState {
     this.globalChangeCallbacks.delete(listener);
   }
 
+  /** The payload is filled in when the batch is delivered, see processBatchedEvents. */
+  private notifyChildrenChanged(nodeId: TreeNodeId) {
+    this.notifyChange({ type: 'children', nodeId });
+  }
+
+  private hasListeners(nodeId: TreeNodeId): boolean {
+    return this.globalChangeCallbacks.size > 0 || (this.changeCallbacks.get(nodeId)?.size ?? 0) > 0;
+  }
+
+  /** Queues an event for the next batch. Nothing is queued for a node nobody is listening to. */
   private notifyChange(event: NodeChangeEvent) {
+    if (!this.hasListeners(event.nodeId)) {
+      return;
+    }
+
     let events = this.batchedEvents.get(event.nodeId);
     if (!events) {
       events = [];
