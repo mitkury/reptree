@@ -619,25 +619,18 @@ export class RepTree {
     // So if a conflict or a cycle is introduced by some of the peers - the algorithm will resolve it.
     // tryToMove function has the logic to detect cycles and will ignore the move if it creates a cycle.
     else {
-      let targetIndex = this.moveOps.length;
-      for (let i = this.moveOps.length - 1; i >= 0; i--) {
-        const moveOp = this.moveOps[i];
-        targetIndex = i;
-        if (isOpIdGreaterThan(op.id, moveOp.id)) {
-          break;
-        }
-        else {
-          this.undoMove(moveOp);
-        }
+      let insertIndex = this.moveOps.length;
+      while (insertIndex > 0 && !isOpIdGreaterThan(op.id, this.moveOps[insertIndex - 1].id)) {
+        insertIndex--;
+        this.undoMove(this.moveOps[insertIndex]);
       }
 
-      // Insert the op at the correct position
-      this.moveOps.splice(targetIndex + 1, 0, op);
+      this.moveOps.splice(insertIndex, 0, op);
       this.reportMoveOpAsApplied(op);
       this.tryToMove(op);
 
       // Redo all of the operations after the operation that we applied
-      for (let i = targetIndex + 2; i < this.moveOps.length; i++) {
+      for (let i = insertIndex + 1; i < this.moveOps.length; i++) {
         this.tryToMove(this.moveOps[i]);
       }
     }
