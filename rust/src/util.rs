@@ -1,5 +1,3 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 /// A random v4 UUID as 32 lowercase hex chars, like `crypto.randomUUID()` with the dashes removed.
 pub(crate) fn new_node_id() -> String {
     let mut bytes = [0u8; 16];
@@ -10,7 +8,15 @@ pub(crate) fn new_node_id() -> String {
 }
 
 /// The current time formatted like JS `new Date().toISOString()`.
+#[cfg(all(target_arch = "wasm32", feature = "js"))]
 pub(crate) fn now_iso() -> String {
+    iso_from_millis(js_sys::Date::now() as i64)
+}
+
+/// The current time formatted like JS `new Date().toISOString()`.
+#[cfg(not(all(target_arch = "wasm32", feature = "js")))]
+pub(crate) fn now_iso() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)

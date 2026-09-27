@@ -6,8 +6,14 @@ description = "A replicated tree with properties: move-tree CRDT for structure, 
 license = "MIT"
 repository = "https://github.com/mitkury/reptree"
 
+[features]
+# For wasm32-unknown-unknown in a JS host (browser or Node): creation times come from
+# `Date` and node ids from `crypto.getRandomValues`.
+js = ["getrandom/js", "dep:js-sys"]
+
 [dependencies]
 getrandom = "0.2"
+js-sys = { version = "0.3", optional = true }
 serde = { version = "1", features = ["derive", "rc"] }
 # float_roundtrip: parse floats exactly. The default parser can be off by one ulp, and
 # values must survive a JS -> Rust -> JS round trip bit for bit.
