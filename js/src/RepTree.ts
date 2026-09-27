@@ -589,6 +589,10 @@ export class RepTree {
   }
 
   private applyMove(op: MoveNode) {
+    // The clock counts pending ops too. Otherwise a peer reloaded from its own ops could hand out
+    // the id of one of its pending ops again, and every replica would drop the new op as a duplicate.
+    this.updateMoveClock(op);
+
     // Check if a parent (unless we're dealing with the root node) exists for the move operation.
     // If it doesn't exist, stash the move op for later
     if (op.parentId !== null && !this.state.getNode(op.parentId)) {
@@ -599,8 +603,6 @@ export class RepTree {
       this.markOpSeen(op);
       return;
     }
-
-    this.updateMoveClock(op);
 
     const lastOp = this.moveOps.length > 0 ? this.moveOps[this.moveOps.length - 1] : null;
 
@@ -654,6 +656,9 @@ export class RepTree {
   }
 
   private applyProperty(op: SetNodeProperty) {
+    // The clock counts every op it sees, applied, pending or dropped (see applyMove).
+    this.updatePropClock(op);
+
     const targetNode = this.state.getNode(op.targetId);
     if (!targetNode) {
       // No need to handle transient properties if the node doesn't exist
@@ -670,8 +675,6 @@ export class RepTree {
       this.markOpSeen(op);
       return;
     }
-
-    this.updatePropClock(op);
 
     this.applyLLWProperty(op, targetNode);
   }

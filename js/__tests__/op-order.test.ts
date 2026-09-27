@@ -21,4 +21,25 @@ describe('op order', () => {
     expect(ids(bob)).toEqual(['1@alice', '1@bob', '2@alice']);
     expect(ids(alice)).toEqual(ids(bob));
   });
+
+  test('pending ops still advance the clock, so a reloaded peer never reuses an op id', () => {
+    const a = new RepTree('a');
+    const root = a.createRoot();
+    a.moveNode('ghost', 'not-here-yet');
+    a.setNodeProperty('also-not-here', 'k', 1);
+    a.setTransientNodeProperty('not-here-either', 'k', 2);
+    const ops = a.popLocalOps();
+
+    const reloaded = new RepTree('a');
+    reloaded.popLocalOps(); // its own null-node ops, same ids as the ones in `ops`
+    reloaded.merge(ops);
+    reloaded.newNode(root.id);
+    const [move, prop] = reloaded.popLocalOps();
+
+    // Moves and properties have separate clocks, so an op id is only unique within its stream.
+    const key = (op: NodeOperation) => `${'parentId' in op ? 'move' : 'prop'}:${opIdToString(op.id)}`;
+    const used = new Set(ops.map(key));
+    expect(used.has(key(move))).toBe(false);
+    expect(used.has(key(prop))).toBe(false);
+  });
 });
