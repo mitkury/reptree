@@ -86,6 +86,7 @@ export class TreeState {
       .sort((a, b) => {
         const aDate = a.getProperty('_c') as string;
         const bDate = b.getProperty('_c') as string;
+        if (!aDate && !bDate) return 0;
         if (!aDate) return -1;
         if (!bDate) return 1;
         return new Date(aDate).getTime() - new Date(bDate).getTime();
