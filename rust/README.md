@@ -26,4 +26,6 @@ bob.merge(missing);
 
 What is covered: creating, moving and deleting nodes, LWW properties (JSON values), transient properties, local op queues, state vectors and `missing_ops`, and replicating from ops. What is left out on purpose: observers and change events, typed bindings, and path lookup. Add them when a Rust consumer needs them.
 
+For wasm in a browser or Node, build with `--features js`: creation times then come from `Date` and node ids from `crypto.getRandomValues`.
+
 `cargo run --release --example replay -- ops.json` replays an op log and times it.

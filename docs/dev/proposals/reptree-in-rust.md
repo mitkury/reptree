@@ -20,11 +20,13 @@ Measured once on a generated scene-like log (24k nodes, 260k ops, most of them p
 
 | | merge | memory |
 | --- | --- | --- |
-| JS, before the change-event fix below | 13 s | 470 MB heap |
-| JS | 0.9 s | 163 MB heap |
+| JS, before the fixes below | 13 s | 470 MB heap |
+| JS | 0.44 s | 153 MB heap |
 | Rust, release | 0.11 s (+0.1 s JSON parse) | 184 MB peak RSS, including the 37 MB log text |
 
-Most of the old JS time went to building change-event payloads nobody listened to (fixed, see below). Rust is still about 8x faster, and it can run off the event loop. `cargo run --release --example replay -- ops.json` times the Rust side.
+Most of the old JS time went to building change-event payloads nobody listened to, and then to linear scans in `StateVector` (both fixed, see below). `cargo run --release --example replay -- ops.json` times the Rust side.
+
+Real stored trees tell the same story. On 17 of them (182k ops in total, the largest 50k ops), both implementations produce identical trees, and a 50k-op tree merges in 90 ms in JS and 17 ms in Rust. But for a server that reads ops out of SQLite in JS, calling the Rust core through wasm was not faster end to end: turning the ops into JSON for the boundary, parsing them again, and returning the result cost as much as the merge saved. Rust pays off where the whole pipeline is Rust, or behind a boundary that doesn't serialize every op.
 
 ## Why Rust and not C
 
@@ -113,7 +115,13 @@ Clocks did not count pending ops. A peer reloaded from its own ops would reuse t
 
 The `getChildren` sort comparator returned `-1` whenever the left node had no `_c`, which is not a valid comparator.
 
+`StateVector.update`, `remove` and `contains` scanned every range of a peer. A property vector only holds the retained winners, so a peer that rewrote many properties leaves thousands of ranges, and the scan took most of a replay. They use binary search now (a randomized test checks them against a plain set).
+
 `TreeState` built a "children" event payload on every property op (sorting the siblings) and every move, and queued every event until the next tick even when nothing listened. A replay allocated and held events for every op. Events are now queued only for nodes someone listens to, and the children payload is built once per batch at delivery. That also makes it consistent: moves used to send arrival order, property changes the sorted order. Now both match `node.children` as of delivery. The fix has tests in `js/__tests__/change-events.test.ts`.
+
+## Rust fixes found by real data
+
+`serde_json`'s default float parser can be off by one ulp, so values like `1.8448356950295242` came back one digit off. The crate enables `float_roundtrip`, and the conformance values include floats that need all 17 digits. Random sessions had only used short floats, so this only showed up when real stored trees were replayed in both.
 
 ## Known smells, not fixed yet
 
@@ -125,4 +133,4 @@ JS keys retained property ops by `` `${key}@${nodeId}` ``, which collides when a
 
 ## Next
 
-A napi addon so Node can load trees through the Rust core. A read-only replay only needs `merge` plus reads. After that, a wasm build for browsers.
+The crate builds for wasm in JS hosts (`--features js`), and the conformance suite covers it through the same code. A JS host should only switch to it where it ends up faster once the boundary is counted, which, measured above, a replay that serializes every op is not. Native Rust consumers can use the crate directly today.
