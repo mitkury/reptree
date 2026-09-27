@@ -20,11 +20,11 @@ Measured once on a generated scene-like log (24k nodes, 260k ops, most of them p
 
 | | merge | memory |
 | --- | --- | --- |
-| JS | 13 s | 470 MB heap |
-| JS with change events disabled | 1.0 s | 164 MB heap |
-| Rust, release | 0.12 s (+0.1 s JSON parse) | 184 MB peak RSS, including the 37 MB log text |
+| JS, before the change-event fix below | 13 s | 470 MB heap |
+| JS | 0.9 s | 163 MB heap |
+| Rust, release | 0.11 s (+0.1 s JSON parse) | 184 MB peak RSS, including the 37 MB log text |
 
-Most of the JS time goes to `TreeState` building "children" event payloads on every property op, even with no listeners (see the smells below). Even with that out of the way, Rust is about 8x faster, and it can run off the event loop. `cargo run --release --example replay -- ops.json` times the Rust side.
+Most of the old JS time went to building change-event payloads nobody listened to (fixed, see below). Rust is still about 8x faster, and it can run off the event loop. `cargo run --release --example replay -- ops.json` times the Rust side.
 
 ## Why Rust and not C
 
@@ -101,7 +101,7 @@ Mutation check. Planting realistic bugs in the Rust port verified the suite catc
 
 ## JS fixes made along the way
 
-Each of these has a test in `js/__tests__/op-order.test.ts`.
+Each of these has a test, in `js/__tests__/op-order.test.ts` unless noted.
 
 `compareOpId` used `localeCompare` for the peerId tiebreak, so the order depended on the runtime's ICU data and locale (`"peer-x".localeCompare("peer_y")` is `1`, while ordinal order is `-1`). It now compares ordinally. Before upgrading an existing deployment, scan its stored op logs for same-counter pairs where the two orders disagree. Those would reorder on upgrade, and a mix of old and new peers could diverge on them.
 
@@ -113,11 +113,9 @@ Clocks did not count pending ops. A peer reloaded from its own ops would reuse t
 
 The `getChildren` sort comparator returned `-1` whenever the left node had no `_c`, which is not a valid comparator.
 
+`TreeState` built a "children" event payload on every property op (sorting the siblings) and every move, and queued every event until the next tick even when nothing listened. A replay allocated and held events for every op. Events are now queued only for nodes someone listens to, and the children payload is built once per batch at delivery. That also makes it consistent: moves used to send arrival order, property changes the sorted order. Now both match `node.children` as of delivery. The fix has tests in `js/__tests__/change-events.test.ts`.
+
 ## Known smells, not fixed yet
-
-Building event payloads nobody listens to. `TreeState.setProperty` sorts siblings on every property op to build a "children" event, and `moveNode` builds sibling arrays too. That is the 13 s versus 1 s above. Build the payload lazily, or skip it when there are no listeners.
-
-Every fresh tree emits its own null-node op (and a `_c` for it), so the log collects one per peer that ever started empty.
 
 `root` is the first parentless non-null node in insertion order. With two concurrent `createRoot` calls, replicas can disagree about which one is the root. It should pick deterministically, for example the smallest creating OpId.
 
