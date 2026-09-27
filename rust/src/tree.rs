@@ -38,18 +38,26 @@ impl std::error::Error for Error {}
 
 #[derive(Debug)]
 struct NodeState {
-    id: String,
+    id: Arc<str>,
     parent: Option<NodeIdx>,
     /// In arrival order, like `getChildrenIds` in JS.
     children: Vec<NodeIdx>,
-    /// Visible persistent properties.
-    props: Vec<(String, Value)>,
-    /// The retained LWW op for each key, as an index into `RepTree::prop_ops`. Kept for deletes too.
-    prop_ops: Vec<(String, usize)>,
+    /// This node's retained property ops, deletes included, as indexes into `RepTree::props`.
+    /// A value lives once, in its retained op.
+    props: Vec<usize>,
     /// Visible transient overlay.
     transient_props: Vec<(String, Value)>,
     /// Latest transient op id per key. Outlives the overlay when a transient op deletes it.
     transient_ops: Vec<(String, OpId)>,
+}
+
+/// The winning op for one (node, key). Stores the node as an index instead of repeating its id.
+#[derive(Debug)]
+struct RetainedProp {
+    id: OpId,
+    node: NodeIdx,
+    key: Arc<str>,
+    value: Option<Value>,
 }
 
 #[derive(Debug)]
@@ -68,11 +76,13 @@ pub struct RepTree {
     move_clock: u64,
     prop_clock: u64,
     nodes: Vec<NodeState>,
-    node_index: HashMap<String, NodeIdx>,
+    node_index: HashMap<Arc<str>, NodeIdx>,
     /// Sorted by op id.
     move_ops: Vec<LoggedMove>,
     /// Winning op per (node, key), in first-seen order like the JS Map.
-    prop_ops: Vec<SetPropertyOp>,
+    props: Vec<RetainedProp>,
+    /// Property keys, interned: the same few keys repeat on every node.
+    keys: HashSet<Arc<str>>,
     local_ops: Vec<Op>,
     pending_moves: HashMap<String, Vec<MoveOp>>,
     pending_props: HashMap<String, Vec<SetPropertyOp>>,
@@ -116,7 +126,8 @@ impl RepTree {
             nodes: Vec::new(),
             node_index: HashMap::new(),
             move_ops: Vec::new(),
-            prop_ops: Vec::new(),
+            props: Vec::new(),
+            keys: HashSet::new(),
             local_ops: Vec::new(),
             pending_moves: HashMap::new(),
             pending_props: HashMap::new(),
@@ -148,8 +159,8 @@ impl RepTree {
         let node = self
             .nodes
             .iter()
-            .find(|n| n.parent.is_none() && n.id != NULL_NODE_ID)?;
-        Some(self.root_id.get_or_init(|| node.id.clone()))
+            .find(|n| n.parent.is_none() && &*n.id != NULL_NODE_ID)?;
+        Some(self.root_id.get_or_init(|| node.id.to_string()))
     }
 
     pub fn has_node(&self, id: &str) -> bool {
@@ -158,23 +169,19 @@ impl RepTree {
 
     /// All node ids, including the null node, in creation order.
     pub fn node_ids(&self) -> impl Iterator<Item = &str> {
-        self.nodes.iter().map(|n| n.id.as_str())
+        self.nodes.iter().map(|n| &*n.id)
     }
 
     /// `None` if the node does not exist, `Some(None)` for a parentless node.
     pub fn parent_id(&self, id: &str) -> Option<Option<&str>> {
         let node = self.node(id)?;
-        Some(node.parent.map(|p| self.nodes[p].id.as_str()))
+        Some(node.parent.map(|p| &*self.nodes[p].id))
     }
 
     /// Children in arrival order.
     pub fn children_ids(&self, id: &str) -> Vec<&str> {
         match self.node(id) {
-            Some(node) => node
-                .children
-                .iter()
-                .map(|&c| self.nodes[c].id.as_str())
-                .collect(),
+            Some(node) => node.children.iter().map(|&c| &*self.nodes[c].id).collect(),
             None => Vec::new(),
         }
     }
@@ -187,27 +194,34 @@ impl RepTree {
         };
         let mut children: Vec<&NodeState> = node.children.iter().map(|&c| &self.nodes[c]).collect();
         let created_at = |n: &NodeState| match find(&n.transient_props, CREATED_AT_KEY)
-            .or(find(&n.props, CREATED_AT_KEY))
+            .or_else(|| self.persistent(n, CREATED_AT_KEY))
         {
             Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
             _ => None,
         };
         children.sort_by_cached_key(|n| created_at(n));
-        children.into_iter().map(|n| n.id.as_str()).collect()
+        children.into_iter().map(|n| &*n.id).collect()
     }
 
     /// The property value, with the transient overlay on top.
     pub fn property(&self, id: &str, key: &str) -> Option<&Value> {
         let node = self.node(id)?;
-        find(&node.transient_props, key).or_else(|| find(&node.props, key))
+        find(&node.transient_props, key).or_else(|| self.persistent(node, key))
     }
 
     pub fn persistent_property(&self, id: &str, key: &str) -> Option<&Value> {
-        find(&self.node(id)?.props, key)
+        self.persistent(self.node(id)?, key)
     }
 
-    pub fn persistent_properties(&self, id: &str) -> &[(String, Value)] {
-        self.node(id).map(|n| n.props.as_slice()).unwrap_or(&[])
+    pub fn persistent_properties(&self, id: &str) -> Vec<(&str, &Value)> {
+        let Some(node) = self.node(id) else {
+            return Vec::new();
+        };
+        node.props
+            .iter()
+            .map(|&s| &self.props[s])
+            .filter_map(|p| Some((&*p.key, p.value.as_ref()?)))
+            .collect()
     }
 
     pub fn transient_properties(&self, id: &str) -> &[(String, Value)] {
@@ -226,9 +240,9 @@ impl RepTree {
             .iter()
             .map(|(k, v)| (k.as_str(), v))
             .collect();
-        for (k, v) in &node.props {
+        for (k, v) in self.persistent_properties(id) {
             if find(&node.transient_props, k).is_none() {
-                result.push((k.as_str(), v));
+                result.push((k, v));
             }
         }
         result
@@ -256,9 +270,10 @@ impl RepTree {
         self.move_ops.iter().map(|m| &m.op)
     }
 
-    /// The retained property ops: the LWW winner for every (node, key).
-    pub fn property_ops(&self) -> &[SetPropertyOp] {
-        &self.prop_ops
+    /// The retained property ops: the LWW winner for every (node, key). Built on demand, since the
+    /// tree stores them without repeating node ids.
+    pub fn property_ops(&self) -> impl Iterator<Item = SetPropertyOp> + '_ {
+        self.props.iter().map(|p| self.retained_op(p))
     }
 
     /// Everything a new replica needs: all move ops, then the retained property ops.
@@ -266,7 +281,7 @@ impl RepTree {
         self.move_ops()
             .cloned()
             .map(Op::Move)
-            .chain(self.prop_ops.iter().cloned().map(Op::SetProperty))
+            .chain(self.property_ops().map(Op::SetProperty))
             .collect()
     }
 
@@ -294,17 +309,21 @@ impl RepTree {
     pub fn missing_ops(&self, theirs: &StateVectors) -> Vec<Op> {
         // The move log is already sorted by op id.
         let moves = self.move_ops().filter(|op| !theirs.moves.contains(&op.id));
-        let mut props: Vec<&SetPropertyOp> = self
-            .prop_ops
+        let mut props: Vec<&RetainedProp> = self
+            .props
             .iter()
-            .filter(|op| !theirs.props.contains(&op.id))
+            .filter(|p| !theirs.props.contains(&p.id))
             .collect();
         props.sort_by(|a, b| a.id.cmp(&b.id));
 
         moves
             .cloned()
             .map(Op::Move)
-            .chain(props.into_iter().cloned().map(Op::SetProperty))
+            .chain(
+                props
+                    .into_iter()
+                    .map(|p| Op::SetProperty(self.retained_op(p))),
+            )
             .collect()
     }
 
@@ -415,6 +434,30 @@ impl RepTree {
         self.node_index.get(id).map(|&i| &self.nodes[i])
     }
 
+    fn persistent<'a>(&'a self, node: &NodeState, key: &str) -> Option<&'a Value> {
+        let slot = node.props.iter().find(|&&s| &*self.props[s].key == key)?;
+        self.props[*slot].value.as_ref()
+    }
+
+    fn retained_op(&self, p: &RetainedProp) -> SetPropertyOp {
+        SetPropertyOp {
+            id: p.id.clone(),
+            target_id: self.nodes[p.node].id.to_string(),
+            key: p.key.to_string(),
+            value: p.value.clone(),
+            transient: false,
+        }
+    }
+
+    fn intern_key(&mut self, key: String) -> Arc<str> {
+        if let Some(interned) = self.keys.get(key.as_str()) {
+            return interned.clone();
+        }
+        let interned: Arc<str> = key.into();
+        self.keys.insert(interned.clone());
+        interned
+    }
+
     fn new_node_internal(&mut self, id: &str, parent_id: Option<&str>) {
         self.local_move(id, parent_id);
         self.local_property(
@@ -478,7 +521,7 @@ impl RepTree {
         self.move_clock = self.move_clock.max(op.id.counter);
 
         if let Some(parent_id) = &op.parent_id {
-            if !self.node_index.contains_key(parent_id) {
+            if !self.node_index.contains_key(parent_id.as_str()) {
                 self.seen_moves.insert(op.id.clone());
                 self.pending_moves
                     .entry(parent_id.clone())
@@ -509,7 +552,7 @@ impl RepTree {
         }
 
         // The target may be the missing parent some moves were waiting for.
-        if self.node_index.contains_key(&target_id) {
+        if self.node_index.contains_key(target_id.as_str()) {
             self.pending_moves.remove(&target_id).unwrap_or_default()
         } else {
             Vec::new()
@@ -518,8 +561,8 @@ impl RepTree {
 
     fn try_to_move(&mut self, i: usize) {
         let op = &self.move_ops[i].op;
-        let target = self.node_index.get(&op.target_id).copied();
-        let parent = op.parent_id.as_ref().map(|p| self.node_index[p]);
+        let target = self.node_index.get(op.target_id.as_str()).copied();
+        let parent = op.parent_id.as_deref().map(|p| self.node_index[p]);
 
         if let Some(t) = target {
             self.move_ops[i].parent_before = Some(self.nodes[t].parent);
@@ -541,7 +584,7 @@ impl RepTree {
         self.set_parent(t, parent);
 
         if target.is_none() {
-            if let Some(pending) = self.pending_props.remove(&self.nodes[t].id) {
+            if let Some(pending) = self.pending_props.remove(&*self.nodes[t].id) {
                 for op in pending {
                     self.apply_property(op);
                 }
@@ -550,7 +593,11 @@ impl RepTree {
     }
 
     fn undo_move(&mut self, i: usize) {
-        let Some(t) = self.node_index.get(&self.move_ops[i].op.target_id).copied() else {
+        let Some(t) = self
+            .node_index
+            .get(self.move_ops[i].op.target_id.as_str())
+            .copied()
+        else {
             return;
         };
         if let Some(parent_before) = self.move_ops[i].parent_before {
@@ -560,13 +607,13 @@ impl RepTree {
 
     fn create_node(&mut self, id: String) -> NodeIdx {
         let idx = self.nodes.len();
+        let id: Arc<str> = id.into();
         self.node_index.insert(id.clone(), idx);
         self.nodes.push(NodeState {
             id,
             parent: None,
             children: Vec::new(),
             props: Vec::new(),
-            prop_ops: Vec::new(),
             transient_props: Vec::new(),
             transient_ops: Vec::new(),
         });
@@ -605,7 +652,7 @@ impl RepTree {
         // The clock counts every op it sees, applied, pending or dropped (see apply_one_move).
         self.prop_clock = self.prop_clock.max(op.id.counter);
 
-        let Some(t) = self.node_index.get(&op.target_id).copied() else {
+        let Some(t) = self.node_index.get(op.target_id.as_str()).copied() else {
             // Transient ops for unknown nodes are dropped; persistent ones wait for the node.
             if !op.transient {
                 self.seen_props.insert(op.id.clone());
@@ -644,27 +691,32 @@ impl RepTree {
         }
 
         let prev_slot = self.nodes[t]
-            .prop_ops
+            .props
             .iter()
-            .find(|(key, _)| *key == op.key)
-            .map(|&(_, s)| s);
+            .copied()
+            .find(|&s| *self.props[s].key == *op.key);
         self.seen_props.insert(op.id.clone());
-        if prev_slot.is_some_and(|s| op.id <= self.prop_ops[s].id) {
+        if prev_slot.is_some_and(|s| op.id <= self.props[s].id) {
             return;
         }
 
-        set_visible(&mut self.nodes[t].props, &op.key, op.value.clone());
         self.state_vectors.props.add(&op.id);
         match prev_slot {
             Some(s) => {
-                let prev = std::mem::replace(&mut self.prop_ops[s], op);
-                self.state_vectors.props.remove(&prev.id);
+                let retained = &mut self.props[s];
+                let prev = std::mem::replace(&mut retained.id, op.id);
+                retained.value = op.value;
+                self.state_vectors.props.remove(&prev);
             }
             None => {
-                self.nodes[t]
-                    .prop_ops
-                    .push((op.key.clone(), self.prop_ops.len()));
-                self.prop_ops.push(op);
+                let key = self.intern_key(op.key);
+                self.nodes[t].props.push(self.props.len());
+                self.props.push(RetainedProp {
+                    id: op.id,
+                    node: t,
+                    key,
+                    value: op.value,
+                });
             }
         }
     }

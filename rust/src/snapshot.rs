@@ -10,7 +10,11 @@ pub fn snapshot(tree: &RepTree) -> Value {
     for id in tree.node_ids() {
         let mut children = tree.children_ids(id);
         children.sort_by(|a, b| compare_utf16(a, b));
-        let props: Map<String, Value> = tree.persistent_properties(id).iter().cloned().collect();
+        let props: Map<String, Value> = tree
+            .persistent_properties(id)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
         let transient: Map<String, Value> = tree.transient_properties(id).iter().cloned().collect();
         nodes.insert(
             id.to_string(),
@@ -24,9 +28,9 @@ pub fn snapshot(tree: &RepTree) -> Value {
     }
 
     let move_ops: Vec<String> = tree.move_ops().map(|op| op.id.to_string()).collect();
-    let prop_ops = sorted_ids(tree.property_ops().iter().map(|op| &op.id));
-    let pending_moves = sorted_ids(tree.pending_move_ops().map(|op| &op.id));
-    let pending_props = sorted_ids(tree.pending_property_ops().map(|op| &op.id));
+    let prop_ops = sorted_ids(tree.property_ops().map(|op| op.id));
+    let pending_moves = sorted_ids(tree.pending_move_ops().map(|op| op.id.clone()));
+    let pending_props = sorted_ids(tree.pending_property_ops().map(|op| op.id.clone()));
 
     json!({
         "peerId": tree.peer_id(),
@@ -41,8 +45,8 @@ pub fn snapshot(tree: &RepTree) -> Value {
     })
 }
 
-fn sorted_ids<'a>(ids: impl Iterator<Item = &'a OpId>) -> Vec<String> {
-    let mut ids: Vec<&OpId> = ids.collect();
+fn sorted_ids(ids: impl Iterator<Item = OpId>) -> Vec<String> {
+    let mut ids: Vec<OpId> = ids.collect();
     ids.sort();
-    ids.into_iter().map(ToString::to_string).collect()
+    ids.into_iter().map(|id| id.to_string()).collect()
 }
