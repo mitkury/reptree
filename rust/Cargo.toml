@@ -1,0 +1,12 @@
+[package]
+name = "reptree"
+version = "0.1.0"
+edition = "2021"
+description = "A replicated tree with properties: move-tree CRDT for structure, LWW for properties. Same CRDT as the reptree npm package."
+license = "MIT"
+repository = "https://github.com/mitkury/reptree"
+
+[dependencies]
+getrandom = "0.2"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"

@@ -26,3 +26,6 @@ Thumbs.db
 # AI context
 .cursorrules
 .windsurfrules
+
+# Rust build output
+/target/

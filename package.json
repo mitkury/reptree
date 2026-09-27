@@ -5,7 +5,8 @@
     "js"
   ],
   "scripts": {
-    "test": "npm run test:js",
-    "test:js": "npm --workspace js test"
+    "test": "npm run test:js && npm run test:rust",
+    "test:js": "npm --workspace js test",
+    "test:rust": "cargo test"
   }
 }
