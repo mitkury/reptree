@@ -59,4 +59,39 @@ describe('StateVector', () => {
 
     expect(vector.getState()).toEqual({ peer1: [[1, 2]] });
   });
+
+  test('matches a plain set under random adds and removes', () => {
+    let seed = 7;
+    const random = (n: number) => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return seed % n;
+    };
+    const toRanges = (counters: Set<number>) => {
+      const sorted = [...counters].sort((a, b) => a - b);
+      const ranges: number[][] = [];
+      for (const c of sorted) {
+        const last = ranges[ranges.length - 1];
+        if (last && last[1] + 1 === c) last[1] = c;
+        else ranges.push([c, c]);
+      }
+      return ranges;
+    };
+
+    const vector = new StateVector();
+    const model = new Set<number>();
+    for (let i = 0; i < 5000; i++) {
+      const counter = 1 + random(400);
+      if (random(3) === 0) {
+        expect(vector.remove('p', counter)).toBe(model.delete(counter));
+      } else {
+        vector.update('p', counter);
+        model.add(counter);
+      }
+      if (i % 50 === 0) {
+        expect(vector.getState().p ?? []).toEqual(toRanges(model));
+        const probe = 1 + random(400);
+        expect(vector.contains({ counter: probe, peerId: 'p' })).toBe(model.has(probe));
+      }
+    }
+  });
 });
