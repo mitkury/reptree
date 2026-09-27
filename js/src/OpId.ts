@@ -38,9 +38,10 @@ export function compareOpId(opIdA: OpId | string, opIdB: OpId | string): number 
   } else if (counterA < counterB) {
     return -1;
   } else {
-    // If the counters are equal, compare the peer IDs.
-    // So it's always possible to deterministically order the ops.
-    return opIdA.peerId.localeCompare(opIdB.peerId);
+    // If the counters are equal, compare the peer IDs by UTF-16 code unit.
+    // Not localeCompare: its order depends on the runtime's locale data, and every replica must agree.
+    if (opIdA.peerId === opIdB.peerId) return 0;
+    return opIdA.peerId < opIdB.peerId ? -1 : 1;
   }
 }
 
