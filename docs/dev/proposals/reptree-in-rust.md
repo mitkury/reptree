@@ -26,6 +26,16 @@ Measured once on a generated scene-like log (24k nodes, 260k ops, most of them p
 
 Most of the old JS time went to building change-event payloads nobody listened to, and then to linear scans in `StateVector` (both fixed, see below). `cargo run --release --example replay -- ops.json` times the Rust side.
 
+Memory held by a replayed tree:
+
+| | JS | Rust |
+| --- | --- | --- |
+| real tree, 50k ops | 29.6 MB | 16.9 MB |
+| real tree, 44k ops | 25.8 MB | 20.3 MB |
+| generated log, 260k ops | 107.4 MB | 43.5 MB |
+
+Rust started out no leaner than JS (29.1, 38.6 and 61.1 MB), because the port mirrored the JS structure but copied what JS shares by reference: each value was stored in both the retained op and the node, keys three times, node ids twice. Now a value lives once, keys are interned, and retained ops point at their node by index. What remains is mostly the values themselves (`serde_json::Value`). `preserve_order` maps made it worse.
+
 Real stored trees tell the same story. On 17 of them (182k ops in total, the largest 50k ops), both implementations produce identical trees, and a 50k-op tree merges in 90 ms in JS and 17 ms in Rust. But for a server that reads ops out of SQLite in JS, calling the Rust core through wasm was not faster end to end: turning the ops into JSON for the boundary, parsing them again, and returning the result cost as much as the merge saved. Rust pays off where the whole pipeline is Rust, or behind a boundary that doesn't serialize every op.
 
 ## Why Rust and not C
