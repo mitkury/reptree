@@ -29,3 +29,25 @@ What is covered: creating, moving and deleting nodes, LWW properties (JSON value
 For wasm in a browser or Node, build with `--features js`: creation times then come from `Date` and node ids from `crypto.getRandomValues`.
 
 `cargo run --release --example replay -- ops.json` replays an op log and times it.
+
+## Verify state vector updates
+
+With Rust installed through rustup, run these commands from the repository root.
+Only the first two are needed for setup.
+
+```sh
+cargo install --locked kani-verifier --version 0.68.0
+cargo kani setup
+cargo kani -p reptree --lib
+```
+
+Kani checks one addition or removal for a peer starting with zero, one or two
+sorted, disjoint, non-adjacent ranges. All endpoints, the updated counter and
+the counter queried afterward can take any `u64` value. The proofs check that
+the ranges stay valid and that only the requested counter can change membership.
+For example, adding 3 to `[1, 2]` and `[4, 7]` must preserve every counter
+through 7 when the ranges join.
+
+The harness reserves space for three output ranges so a split or insertion
+does not require reallocation. Peer lookup, longer lists and convergence across
+replicas remain covered by the ordinary and cross-language tests.

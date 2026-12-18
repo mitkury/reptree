@@ -18,3 +18,6 @@ serde = { version = "1", features = ["derive", "rc"] }
 # float_roundtrip: parse floats exactly. The default parser can be off by one ulp, and
 # values must survive a JS -> Rust -> JS round trip bit for bit.
 serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
