@@ -133,11 +133,15 @@ The `getChildren` sort comparator returned `-1` whenever the left node had no `_
 
 `serde_json`'s default float parser can be off by one ulp, so values like `1.8448356950295242` came back one digit off. The crate enables `float_roundtrip`, and the conformance values include floats that need all 17 digits. Random sessions had only used short floats, so this only showed up when real stored trees were replayed in both.
 
-## Known smells, not fixed yet
+## Convergence fixes
 
-`root` is the first parentless non-null node in insertion order. With two concurrent `createRoot` calls, replicas can disagree about which one is the root. It should pick deterministically, for example the smallest creating OpId.
+Concurrent roots resolve to the earliest root move by OpId whose target is still parentless, excluding the null node. Other roots and their descendants remain accessible by ID.
 
-JS keys retained property ops by `` `${key}@${nodeId}` ``, which collides when a node id contains `@`. Rust uses the pair. It doesn't matter for generated ids, which are hex, but ids from the wire can be anything.
+Undo restores the previous parent even on a node's first attachment. Leaving a later edge in place could make an earlier move look cyclic during replay. Both implementations drain unblocked moves with an explicit stack.
+
+JS length-prefixes the node ID when pairing it with a property key. This keeps separate writes distinct even when IDs and keys contain `@`.
+
+Full exports include pending moves and persistent properties so a partial sync can resume after reload once a root exists. State vectors only advertise applied moves and retained properties.
 
 `popLocalOps` returns transient ops next to persistent ones, so apps that send "local ops" to peers ship drafts too.
 

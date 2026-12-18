@@ -1,7 +1,42 @@
 import { describe, expect, test } from 'vitest';
-import { RepTree, compareOpId, createOpId, opIdToString, type NodeOperation } from '../dist/index.js';
+import { RepTree, newMoveNodeOp, compareOpId, createOpId, opIdToString, type NodeOperation } from '../dist/index.js';
 
 describe('op order', () => {
+  test('an empty string node id participates in ancestor checks and child removal', () => {
+    const tree = new RepTree('reader');
+    const root = tree.createRoot().id;
+    tree.moveNode('a', root);
+    tree.moveNode('', 'a');
+    tree.moveNode('b', '');
+    tree.moveNode('a', 'b');
+    expect(tree.getParent('a')?.id).toBe(root);
+    tree.moveNode('b', root);
+    expect(tree.getNode('')?.children).toEqual([]);
+  });
+
+  test('a deep chain can arrive child first', () => {
+    const tree = new RepTree('reader');
+    const chain = Array.from({ length: 6000 }, (_, i) =>
+      newMoveNodeOp(i + 2, 'writer', 'n' + i, i === 0 ? null : 'n' + (i - 1)));
+    tree.merge(chain.reverse());
+    expect(tree.getParent('n5999')?.id).toBe('n5998');
+    expect(tree.getMoveOps()).toHaveLength(6001);
+  });
+
+  test('saving before a missing parent arrives preserves the child and its properties', () => {
+    const a = new RepTree('a');
+    const root = a.createRoot();
+    const b = a.replicate('b');
+    a.popLocalOps();
+    const parent = a.newNode(root.id);
+    const parentOps = a.popLocalOps();
+    const child = a.newNode(parent.id, { k: 'v' });
+    b.merge(a.popLocalOps());
+    const restored = b.replicate('reader');
+    restored.merge(parentOps);
+    expect(restored.getNode(child.id)?.getProperty('k')).toBe('v');
+  });
+
   test('peer ids tie-break by code unit, not by locale', () => {
     // localeCompare puts "_" before "-" and ignores case first; ordinal order does neither.
     expect(compareOpId(createOpId(1, 'peer-x'), createOpId(1, 'peer_y'))).toBe(-1);
@@ -15,6 +50,7 @@ describe('op order', () => {
     const bob = new RepTree('bob');
 
     bob.merge(alice.getAllOps());
+    expect(() => bob.createRoot()).toThrow('Root node already exists');
     alice.merge(bob.getAllOps());
 
     const ids = (tree: RepTree) => tree.getMoveOps().map(op => opIdToString(op.id));

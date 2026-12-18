@@ -46,11 +46,8 @@ describe('scenarios', () => {
     await fullSync(peers);
     for (const p of peers) await p.expectTwinsEqual(`${scenario.name} after full sync`);
 
-    const shared = async (i: number) => {
-      const s = sharedState(await peers[i].primary.snapshot());
-      return scenario.rootMayDiffer ? { ...s, root: null } : s;
-    };
-    for (let i = 1; i < peers.length; i++) expect(await shared(i)).toEqual(await shared(0));
+    const expected = sharedState(await peers[0].primary.snapshot());
+    for (const peer of peers.slice(1)) expect(sharedState(await peer.primary.snapshot())).toEqual(expected);
     for (const p of peers) await p.close();
   });
 });

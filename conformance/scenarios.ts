@@ -1,10 +1,9 @@
+import { expect } from 'vitest';
 import type { RustProcess } from './peers';
 import { TwinPeer } from './session';
 
 export type Scenario = {
   name: string;
-  /** Replicas can legitimately disagree on `root` (two concurrent createRoot calls pick by arrival order). */
-  rootMayDiffer?: boolean;
   run(rust: RustProcess): Promise<TwinPeer[]>;
 };
 
@@ -24,6 +23,34 @@ async function sharedStart(rust: RustProcess, children: number, ids?: [string, s
 }
 
 export const SCENARIOS: Scenario[] = [
+  {
+    name: 'out-of-order-parent-and-cycle',
+    async run(rust) {
+      const { a, b, root } = await sharedStart(rust, 0);
+      // A missing parent arrives after a later move has already created its node.
+      const moves = [['x', 'y'], ['y', root], ['y', 'x'], ['x', root]].map(
+        ([targetId, parentId], i) => ({ id: { counter: i + 3, peerId: 'writer' }, targetId, parentId })
+      );
+      await a.merge(moves);
+      await b.merge([moves[0], moves[2], moves[3], moves[1]]);
+      for (const peer of [a, b]) {
+        const { nodes } = await peer.primary.snapshot();
+        expect([nodes.x.parent, nodes.y.parent]).toEqual([root, root]);
+      }
+      return [a, b];
+    },
+  },
+  {
+    name: 'distinct-property-keys-with-separators',
+    async run(rust) {
+      const { a, b, root } = await sharedStart(rust, 0);
+      await a.local(p => p.moveNode('b@c', root));
+      await a.local(p => p.moveNode('c', root));
+      await a.local(p => p.setProperty('b@c', 'a', 1));
+      await a.local(p => p.setProperty('c', 'a@b', 2));
+      return [a, b];
+    },
+  },
   {
     name: 'concurrent-moves-make-a-cycle',
     async run(rust) {
@@ -88,10 +115,12 @@ export const SCENARIOS: Scenario[] = [
     async run(rust) {
       const { a, b, root } = await sharedStart(rust, 0);
       await b.merge(await a.local(p => p.setProperty(root, 'name', 'saved')));
-      await a.local(p => p.setTransientProperty(root, 'name', 'draft'));
+      const draft = await a.local(p => p.setTransientProperty(root, 'name', 'draft'));
       await a.local(p => p.setTransientProperty(root, 'tags', ['x']));
       await a.merge(await b.local(p => p.setProperty(root, 'tags', ['newer persistent'])));
       await b.merge(await a.local(p => p.commitTransients(root)));
+      await b.merge(draft);
+      expect((await b.primary.snapshot()).nodes[root].transient).toEqual({});
       return [a, b];
     },
   },
@@ -118,13 +147,20 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     name: 'two-peers-create-a-root',
-    rootMayDiffer: true,
     async run(rust) {
       const [a, b] = await pair(rust);
       const fromA = await a.local(p => p.createRoot());
       const fromB = await b.local(p => p.createRoot());
-      await a.merge(fromB);
+      const aliceRoot = fromA[0].targetId;
+      const bobRoot = fromB[0].targetId;
+      const child = await b.local(p => p.newNode(bobRoot));
+      await a.merge([...fromB, ...child]);
       await b.merge(fromA);
+      for (const peer of [a, b]) {
+        const snapshot = await peer.primary.snapshot();
+        expect(snapshot.root).toBe(aliceRoot);
+        expect(snapshot.nodes[bobRoot].children).toEqual([child[0].targetId]);
+      }
       return [a, b];
     },
   },

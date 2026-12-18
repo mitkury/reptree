@@ -84,6 +84,7 @@ fn a_move_older_than_the_whole_log_goes_first() {
     alice.create_root().unwrap();
     let mut bob = RepTree::new("bob");
     bob.merge(alice.all_ops());
+    assert!(bob.create_root().is_err()); // Even before the first root lookup.
     alice.merge(bob.all_ops());
     assert_eq!(ids(&bob), vec!["1@alice", "1@bob", "2@alice"]);
     assert_eq!(ids(&alice), ids(&bob));
@@ -152,6 +153,21 @@ fn ops_for_missing_nodes_wait_until_the_node_arrives() {
     let mut expected = RepTree::new("b");
     expected.merge(a.all_ops());
     assert_eq!(shared_state(&b), shared_state(&expected));
+}
+
+#[test]
+fn reload_preserves_edits_waiting_for_a_parent() {
+    let mut a = RepTree::new("a");
+    let root = a.create_root().unwrap();
+    let mut b = a.replicate("b").unwrap();
+    a.pop_local_ops();
+    let parent = a.new_node(&root).unwrap();
+    let parent_ops = a.pop_local_ops();
+    let child = a.new_node_with_props(&parent, [("k", json!("v"))]).unwrap();
+    b.merge(a.pop_local_ops());
+    let mut restored = b.replicate("reader").unwrap();
+    restored.merge(parent_ops);
+    assert_eq!(restored.property(&child, "k"), Some(&json!("v")));
 }
 
 #[test]

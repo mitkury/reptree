@@ -77,7 +77,7 @@ function firstRangeStartingAfter(ranges: number[][], counter: number): number {
  * It's used for synchronization between peers to determine which operations need to be sent.
  */
 export class StateVector {
-  private ranges: Record<string, number[][]> = {};
+  private ranges: Record<string, number[][]> = Object.create(null);
 
   /**
    * Creates a new StateVector.
@@ -173,11 +173,9 @@ export class StateVector {
    * Returns a deep copy so callers cannot mutate internal state.
    */
   getState(): Readonly<Record<string, number[][]>> {
-    const state: Record<string, number[][]> = {};
-    for (const [peerId, peerRanges] of Object.entries(this.ranges)) {
-      state[peerId] = peerRanges.map(range => [...range]);
-    }
-    return state;
+    return Object.fromEntries(
+      Object.entries(this.ranges).map(([peerId, ranges]) => [peerId, ranges.map(range => [...range])])
+    );
   }
 
   /**

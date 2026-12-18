@@ -18,7 +18,10 @@ import { StateVector } from './StateVector';
 import deepEqual from './utils/deepEqual';
 import isJsonValue from './utils/isJsonValue';
 
-type PropertyKeyAtNodeId = `${string}@${TreeNodeId}`;
+// Length-prefix the node ID because both IDs and property names may contain separators.
+function propertyKeyAtNode(nodeId: TreeNodeId, key: string): string {
+  return `${nodeId.length}:${nodeId}${key}`;
+}
 
 /**
  * RepTree is a tree data structure for storing nodes with properties.
@@ -30,19 +33,18 @@ export class RepTree {
   private static NULL_NODE_ID = '0';
 
   readonly peerId: string;
-  private rootNodeId: string | undefined;
 
   private moveClock = 0;
   private propClock = 0;
   private state: TreeState;
   private moveOps: MoveNode[] = [];
-  private propertyOpsByKey: Map<PropertyKeyAtNodeId, SetNodeProperty> = new Map();
-  private transientPropertiesAndTheirOpIds: Map<PropertyKeyAtNodeId, OpId> = new Map();
+  private propertyOpsByKey: Map<string, SetNodeProperty> = new Map();
+  private transientPropertiesAndTheirOpIds: Map<string, OpId> = new Map();
   private localOps: NodeOperation[] = [];
   private pendingMovesWithMissingParent: Map<string, MoveNode[]> = new Map();
   private pendingPropertiesWithMissingNode: Map<string, SetNodeProperty[]> = new Map();
   private knownOps: Set<string> = new Set();
-  private parentIdBeforeMove: Map<OpId, string | null | undefined> = new Map();
+  private parentIdBeforeMove: Map<OpId, string | null> = new Map();
   private opAppliedCallbacks: ((op: NodeOperation) => void)[] = [];
 
   // State vector tracking operations from each peer
@@ -82,26 +84,17 @@ export class RepTree {
     this.state.dispose();
   }
 
+  // The move log is ordered by OpId, so concurrent roots resolve identically on every peer.
+  private get rootNodeId(): string | undefined {
+    return this.moveOps.find(op =>
+      op.parentId === null && op.targetId !== RepTree.NULL_NODE_ID &&
+      this.state.getNode(op.targetId)?.parentId === null
+    )?.targetId;
+  }
+
   get root(): Node | undefined {
-    // In case if the root was created from the ops (not explicitly), then we need to find it in the state.
-    if (!this.rootNodeId) {
-      const nodes = this.state.getAllNodes();
-      for (const node of nodes) {
-        if (node.parentId === null && node.id !== RepTree.NULL_NODE_ID) {
-          this.rootNodeId = node.id;
-          return new Node(this, node);
-        }
-      }
-
-      return undefined;
-    }
-
-    const rootNode = this.state.getNode(this.rootNodeId);
-    if (!rootNode) {
-      throw new Error("Root node not found");
-    }
-
-    return new Node(this, rootNode);
+    const id = this.rootNodeId;
+    return id === undefined ? undefined : this.getNode(id);
   }
 
   replicate(newPeerId: string): RepTree {
@@ -113,7 +106,11 @@ export class RepTree {
   }
 
   getAllOps(): ReadonlyArray<NodeOperation> {
-    return [...this.moveOps, ...this.getPropertyOps()];
+    // Preserve unresolved edits across reloads. State vectors still track only applied ops.
+    return [
+      ...this.moveOps, ...Array.from(this.pendingMovesWithMissingParent.values()).flat(),
+      ...this.getPropertyOps(), ...Array.from(this.pendingPropertiesWithMissingNode.values()).flat(),
+    ];
   }
 
   getNode(nodeId: string): Node | undefined {
@@ -127,7 +124,7 @@ export class RepTree {
 
   getParent(nodeId: string): Node | undefined {
     const parentId = this.state.getNode(nodeId)?.parentId;
-    const parent = parentId ? this.state.getNode(parentId) : undefined;
+    const parent = parentId != null ? this.state.getNode(parentId) : undefined;
     return parent ? new Node(this, parent) : undefined;
   }
 
@@ -144,7 +141,7 @@ export class RepTree {
     const ancestors: Node[] = [];
     let currentNode = this.state.getNode(nodeId);
 
-    while (currentNode && currentNode.parentId) {
+    while (currentNode && currentNode.parentId !== null) {
       const parentNode = this.state.getNode(currentNode.parentId);
       if (parentNode) {
         ancestors.push(new Node(this, parentNode));
@@ -192,13 +189,12 @@ export class RepTree {
    * @returns The root node
    */
   createRoot(): Node {
-    if (this.rootNodeId) {
+    if (this.rootNodeId !== undefined) {
       throw new Error('Root node already exists');
     }
 
-    this.rootNodeId = this.newNodeInternalWithUUID(null);
-
-    const rootNode = this.state.getNode(this.rootNodeId);
+    const id = this.newNodeInternalWithUUID(null);
+    const rootNode = this.state.getNode(id);
     if (!rootNode) {
       throw new Error("Root node not found");
     }
@@ -278,7 +274,7 @@ export class RepTree {
 
     // Clear transient OpIds tracking
     for (const prop of transientProps) {
-      this.transientPropertiesAndTheirOpIds.delete(`${prop.key}@${nodeId}`);
+      this.transientPropertiesAndTheirOpIds.delete(propertyKeyAtNode(nodeId, prop.key));
     }
 
     // Clear all transient properties from the node
@@ -338,7 +334,7 @@ export class RepTree {
   }
 
   printTree() {
-    if (!this.rootNodeId) {
+    if (this.rootNodeId === undefined) {
       return '';
     }
 
@@ -377,7 +373,7 @@ export class RepTree {
       return false;
     }
 
-    if (!this.rootNodeId) {
+    if (this.rootNodeId === undefined) {
       return true;
     }
 
@@ -427,7 +423,7 @@ export class RepTree {
 
     while (node = this.state.getNode(targetId)) {
       if (node.parentId === ancestorId) return true;
-      if (!node.parentId) return false;
+      if (node.parentId === null) return false;
 
       // If we've already visited this node, we have a cycle
       if (visitedNodes.has(targetId)) {
@@ -571,25 +567,19 @@ export class RepTree {
     }
   }
 
-  private applyPendingMovesForParent(parentId: string) {
-    // If a parent doesn't exist, we can't apply pending moves yet.
-    if (!this.state.getNode(parentId)) {
-      return;
-    }
-
-    const pendingMoves = this.pendingMovesWithMissingParent.get(parentId);
-    if (!pendingMoves) {
-      return;
-    }
-
-    this.pendingMovesWithMissingParent.delete(parentId);
-
-    for (const pendingOp of pendingMoves) {
-      this.applyMove(pendingOp);
+  // Drain child-first deliveries depth first without recursing down the tree.
+  private applyMove(first: MoveNode) {
+    const stack = [first];
+    while (stack.length) {
+      const op = stack.pop()!;
+      const pending = this.applyOneMove(op);
+      if (pending) {
+        for (let i = pending.length - 1; i >= 0; i--) stack.push(pending[i]);
+      }
     }
   }
 
-  private applyMove(op: MoveNode) {
+  private applyOneMove(op: MoveNode): MoveNode[] | undefined {
     // The clock counts pending ops too. Otherwise a peer reloaded from its own ops could hand out
     // the id of one of its pending ops again, and every replica would drop the new op as a duplicate.
     this.updateMoveClock(op);
@@ -638,20 +628,20 @@ export class RepTree {
       }
     }
 
-    // After applying the move, check if it unblocks any pending moves
-    // We use targetId here because this node might now be a parent for pending operations
-    this.applyPendingMovesForParent(op.targetId);
+    const pending = this.pendingMovesWithMissingParent.get(op.targetId);
+    if (pending) this.pendingMovesWithMissingParent.delete(op.targetId);
+    return pending;
   }
 
   private setLLWPropertyAndItsOpId(op: SetNodeProperty, previousOp: SetNodeProperty | undefined) {
-    this.propertyOpsByKey.set(this.getPropertyKey(op), op);
+    this.propertyOpsByKey.set(propertyKeyAtNode(op.targetId, op.key), op);
     this.state.setProperty(op.targetId, op.key, op.value);
     this.recordRetainedPropertyOpInStateVector(op, previousOp);
     this.reportPropertyOpAsApplied(op);
   }
 
   private setTransientPropertyAndItsOpId(op: SetNodeProperty) {
-    this.transientPropertiesAndTheirOpIds.set(this.getPropertyKey(op), op.id);
+    this.transientPropertiesAndTheirOpIds.set(propertyKeyAtNode(op.targetId, op.key), op.id);
     this.state.setTransientProperty(op.targetId, op.key, op.value);
     this.reportPropertyOpAsApplied(op);
   }
@@ -681,7 +671,7 @@ export class RepTree {
   }
 
   private applyLLWProperty(op: SetNodeProperty, targetNode: NodeState) {
-    const propertyKey = this.getPropertyKey(op);
+    const propertyKey = propertyKeyAtNode(op.targetId, op.key);
     const prevTransientOpId = this.transientPropertiesAndTheirOpIds.get(propertyKey);
     const previousOp = this.propertyOpsByKey.get(propertyKey);
 
@@ -701,8 +691,9 @@ export class RepTree {
       }
 
     } else {
-      // Handle transient properties
-      if (!prevTransientOpId || isOpIdGreaterThan(op.id, prevTransientOpId)) {
+      // A delayed draft must never hide a newer saved value.
+      if ((!previousOp || isOpIdGreaterThan(op.id, previousOp.id)) &&
+          (!prevTransientOpId || isOpIdGreaterThan(op.id, prevTransientOpId))) {
         this.setTransientPropertyAndItsOpId(op);
       } else {
         this.markOpSeen(op);
@@ -752,7 +743,7 @@ export class RepTree {
       this.parentIdBeforeMove.set(op.id, targetNode.parentId);
     }
 
-    if (this.wouldMoveCreateCycle(op)) return;
+    if (targetNode && this.wouldMoveCreateCycle(op)) return;
 
     this.state.moveNode(op.targetId, op.parentId);
 
@@ -774,12 +765,8 @@ export class RepTree {
       return;
     }
 
-    const prevParentId = this.parentIdBeforeMove.get(op.id);
-    if (prevParentId === undefined) {
-      return;
-    }
-
-    this.state.moveNode(op.targetId, prevParentId);
+    // Undo the first attachment too, or a later edge can block an earlier move as a cycle.
+    this.state.moveNode(op.targetId, this.parentIdBeforeMove.get(op.id) ?? null);
   }
 
   // --- Range-Based State Vector Methods ---
@@ -887,10 +874,6 @@ export class RepTree {
   private getOpKey(op: NodeOperation): string {
     const stream = isMoveNodeOp(op) ? "move" : "prop";
     return `${stream}:${opIdToString(op.id)}`;
-  }
-
-  private getPropertyKey(op: SetNodeProperty): PropertyKeyAtNodeId {
-    return `${op.key}@${op.targetId}`;
   }
 
   private filterOpsByRanges<T extends NodeOperation>(ops: T[], ranges: { peerId: string; start: number; end: number }[]): T[] {

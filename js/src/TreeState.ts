@@ -113,10 +113,10 @@ export class TreeState {
 
     node.parentId = newParentId;
 
-    const oldParentNode = prevParentId ? this.getNode(prevParentId) : undefined;
+    const oldParentNode = prevParentId != null ? this.getNode(prevParentId) : undefined;
     if (oldParentNode) {
       oldParentNode.children = oldParentNode.children.filter(child => child !== nodeId);
-    } else if (prevParentId) {
+    } else if (prevParentId != null) {
       console.error(`Old parent node not found for ${prevParentId}`);
     }
 

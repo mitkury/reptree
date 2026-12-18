@@ -1,4 +1,4 @@
-import { RepTree, compareOpId, isMoveNodeOp, opIdToString, type NodeOperation } from '../js/src/index';
+import { RepTree, compareOpId, opIdToString, type NodeOperation } from '../js/src/index';
 
 export type Snapshot = {
   peerId: string;
@@ -18,7 +18,7 @@ export type Snapshot = {
  */
 export function snapshotJs(tree: RepTree): Snapshot {
   const t = tree as any;
-  const nodes: Snapshot['nodes'] = {};
+  const nodes: Snapshot['nodes'] = Object.create(null);
   for (const node of tree.getAllNodes()) {
     const state = t.state.getNode(node.id);
     nodes[node.id] = {
@@ -36,7 +36,7 @@ export function snapshotJs(tree: RepTree): Snapshot {
     clocks: { move: t.moveClock, prop: t.propClock },
     nodes,
     moveOps: tree.getMoveOps().map(op => opIdToString(op.id)),
-    propOps: sortedIds(tree.getAllOps().filter(op => !isMoveNodeOp(op))),
+    propOps: sortedIds(t.getPropertyOps()),
     pendingMoves: sortedIds([...t.pendingMovesWithMissingParent.values()].flat()),
     pendingProps: sortedIds([...t.pendingPropertiesWithMissingNode.values()].flat()),
     stateVectors: tree.getStateVectors(),

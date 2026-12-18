@@ -8,6 +8,16 @@ A replicated tree with properties, in two implementations that converge identica
 
 RepTree uses a move-tree CRDT ([Kleppmann et al.](https://martin.kleppmann.com/papers/move-op.pdf)) for structure and last-writer-wins registers for properties. Peers exchange ops in any order and end up with the same tree. Ops written by one implementation can be merged by the other, and a tree saved by either loads identically in both.
 
+Use a unique ID per writer and never reuse an operation ID within a stream.
+Convergence assumes peers eventually receive the same persistent edits and
+their dependencies. It covers parent links, child membership and saved
+properties. Sibling order and temporary drafts can differ.
+
+If two peers create roots independently, the earliest root move by counter
+then peer ID wins among nodes still parentless. Both subtrees remain accessible
+by ID. To share a single visible tree from the start, replicate the first root
+before editing on other devices.
+
 ## Develop
 
 ```bash

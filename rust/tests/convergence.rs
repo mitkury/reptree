@@ -108,3 +108,57 @@ fn replicas_converge() {
         run(seed, 300);
     }
 }
+
+#[test]
+fn four_moves_converge_in_every_delivery_order() {
+    // Each operation can move x or y under x, y or the root. Allow missing parents,
+    // repeated targets, self-moves and cycles. Check all 6^4 histories in 24 orders.
+    fn permutations(ops: &mut [Op], start: usize, check: &impl Fn(&[Op])) {
+        if start == ops.len() {
+            check(ops);
+            return;
+        }
+        for i in start..ops.len() {
+            ops.swap(start, i);
+            permutations(ops, start + 1, check);
+            ops.swap(start, i);
+        }
+    }
+
+    let mut source = RepTree::new("writer");
+    let root = source.create_root().unwrap();
+    let initial = source.all_ops();
+    for mut code in 0..6usize.pow(4) {
+        let mut ops: Vec<_> = (3..=6)
+            .map(|counter| {
+                let choice = code % 6;
+                code /= 6;
+                Op::Move(reptree::MoveOp {
+                    id: reptree::OpId::new(counter, "writer"),
+                    target_id: ["x", "y"][choice / 3].into(),
+                    parent_id: Some(["x", "y", &root][choice % 3].into()),
+                })
+            })
+            .collect();
+        let mut expected = RepTree::from_ops("reader", initial.clone()).unwrap();
+        expected.merge(ops.clone());
+        permutations(&mut ops, 0, &|order| {
+            let mut actual = RepTree::from_ops("reader", initial.clone()).unwrap();
+            for op in order {
+                actual.merge([op.clone(), op.clone()]);
+            }
+            for id in ["x", "y"] {
+                assert_eq!(actual.parent_id(id), expected.parent_id(id), "{order:?}");
+            }
+            assert_eq!(
+                actual.state_vectors(),
+                expected.state_vectors(),
+                "{order:?}"
+            );
+            assert_eq!(
+                actual.pending_move_ops().count(),
+                expected.pending_move_ops().count()
+            );
+        });
+    }
+}

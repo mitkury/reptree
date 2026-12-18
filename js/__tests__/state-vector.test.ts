@@ -95,3 +95,13 @@ describe('StateVector', () => {
     }
   });
 });
+
+test('peer IDs can match object property names across sync and JSON roundtrips', () => {
+  const vector = new StateVector();
+  for (const peerId of ['__proto__', 'constructor', 'toString']) {
+    vector.update(peerId, 7);
+    const copy = new StateVector(JSON.parse(JSON.stringify(vector.getState())));
+    expect(copy.contains({ peerId, counter: 7 })).toBe(true);
+    expect(copy.diff(new StateVector())).toContainEqual({ peerId, start: 7, end: 7 });
+  }
+});

@@ -1,4 +1,3 @@
-use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -63,8 +62,8 @@ struct RetainedProp {
 #[derive(Debug)]
 struct LoggedMove {
     op: MoveOp,
-    /// The target's parent right before this move was last applied. `None` until the target existed.
-    parent_before: Option<Option<NodeIdx>>,
+    /// A new node and a previously parentless node both have no incoming edge to restore.
+    parent_before: Option<NodeIdx>,
 }
 
 /// A replicated tree: a move-tree CRDT for structure and LWW registers for properties.
@@ -72,7 +71,6 @@ struct LoggedMove {
 #[derive(Debug)]
 pub struct RepTree {
     peer_id: Arc<str>,
-    root_id: OnceCell<String>,
     move_clock: u64,
     prop_clock: u64,
     nodes: Vec<NodeState>,
@@ -120,7 +118,6 @@ impl RepTree {
     fn blank(peer_id: &str) -> Self {
         RepTree {
             peer_id: peer_id.into(),
-            root_id: OnceCell::new(),
             move_clock: 0,
             prop_clock: 0,
             nodes: Vec::new(),
@@ -151,16 +148,15 @@ impl RepTree {
 
     // --- Reading ---
 
-    /// The first parentless node other than the null node, cached once found (same rule as JS).
+    /// Concurrent roots are ordered by the creating move's ID, never by arrival.
     pub fn root(&self) -> Option<&str> {
-        if let Some(id) = self.root_id.get() {
-            return Some(id);
-        }
-        let node = self
-            .nodes
-            .iter()
-            .find(|n| n.parent.is_none() && &*n.id != NULL_NODE_ID)?;
-        Some(self.root_id.get_or_init(|| node.id.to_string()))
+        self.move_ops()
+            .find(|op| {
+                op.parent_id.is_none()
+                    && op.target_id != NULL_NODE_ID
+                    && self.parent_id(&op.target_id) == Some(None)
+            })
+            .map(|op| op.target_id.as_str())
     }
 
     pub fn has_node(&self, id: &str) -> bool {
@@ -259,7 +255,7 @@ impl RepTree {
             self.node_index.get(parent_id),
             self.node_index.get(target_id),
         ) {
-            (Some(&parent), Some(&target)) => self.is_strict_ancestor(target, parent),
+            (Some(&parent), Some(&target)) => self.creates_cycle(target, parent),
             _ => false,
         }
     }
@@ -276,12 +272,17 @@ impl RepTree {
         self.props.iter().map(|p| self.retained_op(p))
     }
 
-    /// Everything a new replica needs: all move ops, then the retained property ops.
+    /// Include unresolved edits so saving and reloading while waiting for a parent is lossless.
     pub fn all_ops(&self) -> Vec<Op> {
         self.move_ops()
+            .chain(self.pending_move_ops())
             .cloned()
             .map(Op::Move)
-            .chain(self.property_ops().map(Op::SetProperty))
+            .chain(
+                self.property_ops()
+                    .chain(self.pending_property_ops().cloned())
+                    .map(Op::SetProperty),
+            )
             .collect()
     }
 
@@ -350,12 +351,11 @@ impl RepTree {
     // --- Local edits ---
 
     pub fn create_root(&mut self) -> Result<String, Error> {
-        if self.root_id.get().is_some() {
+        if self.root().is_some() {
             return Err(Error::RootAlreadyExists);
         }
         let id = new_node_id();
         self.new_node_internal(&id, None);
-        self.root_id.set(id.clone()).expect("root id checked above");
         Ok(id)
     }
 
@@ -504,8 +504,8 @@ impl RepTree {
         self.apply_property(op);
     }
 
-    /// Applies a move and then every move it unblocks, depth first like the recursive JS version,
-    /// but with an explicit stack so long chains of out-of-order creates can't overflow.
+    /// Applies a move and then every move it unblocks, depth first
+    /// with an explicit stack so long chains of out-of-order creates can't overflow.
     fn apply_move(&mut self, op: MoveOp) {
         let mut stack = vec![op];
         while let Some(op) = stack.pop() {
@@ -564,12 +564,10 @@ impl RepTree {
         let target = self.node_index.get(op.target_id.as_str()).copied();
         let parent = op.parent_id.as_deref().map(|p| self.node_index[p]);
 
-        if let Some(t) = target {
-            self.move_ops[i].parent_before = Some(self.nodes[t].parent);
-        }
+        self.move_ops[i].parent_before = target.and_then(|t| self.nodes[t].parent);
 
         if let Some(p) = parent {
-            if target == Some(p) || target.is_some_and(|t| self.is_strict_ancestor(t, p)) {
+            if target.is_some_and(|t| self.creates_cycle(t, p)) {
                 return;
             }
         }
@@ -600,9 +598,8 @@ impl RepTree {
         else {
             return;
         };
-        if let Some(parent_before) = self.move_ops[i].parent_before {
-            self.set_parent(t, parent_before);
-        }
+        // Undo the first attachment too, or a later edge can block an earlier move as a cycle.
+        self.set_parent(t, self.move_ops[i].parent_before);
     }
 
     fn create_node(&mut self, id: String) -> NodeIdx {
@@ -634,18 +631,8 @@ impl RepTree {
         }
     }
 
-    /// Whether `ancestor` is above `node`. Gives up after as many steps as there are nodes,
-    /// which only happens if the tree already has a cycle.
-    fn is_strict_ancestor(&self, ancestor: NodeIdx, node: NodeIdx) -> bool {
-        let mut current = node;
-        for _ in 0..self.nodes.len() {
-            match self.nodes[current].parent {
-                Some(p) if p == ancestor => return true,
-                Some(p) => current = p,
-                None => return false,
-            }
-        }
-        false
+    fn creates_cycle(&self, target: NodeIdx, parent: NodeIdx) -> bool {
+        closes_cycle(target, parent, self.nodes.len(), |i| self.nodes[i].parent)
     }
 
     fn apply_property(&mut self, op: SetPropertyOp) {
@@ -664,6 +651,16 @@ impl RepTree {
             return;
         };
 
+        let prev_slot = self.nodes[t]
+            .props
+            .iter()
+            .copied()
+            .find(|&s| *self.props[s].key == *op.key);
+        self.seen_props.insert(op.id.clone());
+        if prev_slot.is_some_and(|s| op.id <= self.props[s].id) {
+            return;
+        }
+
         let transient_slot = self.nodes[t]
             .transient_ops
             .iter()
@@ -671,7 +668,6 @@ impl RepTree {
         let newer_than_transient = transient_slot.map(|s| op.id > self.nodes[t].transient_ops[s].1);
 
         if op.transient {
-            self.seen_props.insert(op.id.clone());
             if newer_than_transient.unwrap_or(true) {
                 let node = &mut self.nodes[t];
                 match transient_slot {
@@ -688,16 +684,6 @@ impl RepTree {
             let node = &mut self.nodes[t];
             node.transient_ops.remove(slot);
             node.transient_props.retain(|(key, _)| *key != op.key);
-        }
-
-        let prev_slot = self.nodes[t]
-            .props
-            .iter()
-            .copied()
-            .find(|&s| *self.props[s].key == *op.key);
-        self.seen_props.insert(op.id.clone());
-        if prev_slot.is_some_and(|s| op.id <= self.props[s].id) {
-            return;
         }
 
         self.state_vectors.props.add(&op.id);
@@ -736,5 +722,59 @@ fn set_visible(list: &mut Vec<(String, Value)>, key: &str, value: Option<Value>)
         }
         (None, Some(value)) => list.push((key.to_string(), value)),
         (None, None) => {}
+    }
+}
+
+// A move closes a cycle exactly when the parent chain reaches the target.
+// Bound the walk by the number of nodes even if the input is already corrupt.
+fn closes_cycle(
+    target: NodeIdx,
+    mut parent: NodeIdx,
+    node_count: usize,
+    parent_of: impl Fn(NodeIdx) -> Option<NodeIdx>,
+) -> bool {
+    for _ in 0..node_count {
+        if parent == target {
+            return true;
+        }
+        let Some(next) = parent_of(parent) else {
+            return false;
+        };
+        parent = next;
+    }
+    false
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    const N: usize = 4;
+
+    // Independent oracle: in a forest every walk reaches a root within N steps.
+    fn forest(parents: &[Option<usize>; N]) -> bool {
+        for start in 0..N {
+            let mut current = Some(start);
+            for _ in 0..N {
+                current = current.and_then(|i| parents[i]);
+            }
+            if current.is_some() {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn rejects_exactly_the_moves_that_create_cycles() {
+        let mut parents: [Option<usize>; N] = kani::any();
+        kani::assume(parents.iter().all(|p| p.is_none_or(|i| i < N)));
+        kani::assume(forest(&parents));
+        let (target, parent): (usize, usize) = kani::any();
+        kani::assume(target < N && parent < N);
+        let reject = closes_cycle(target, parent, N, |i| parents[i]);
+        parents[target] = Some(parent);
+        assert_eq!(reject, !forest(&parents));
     }
 }

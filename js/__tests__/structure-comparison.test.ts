@@ -156,14 +156,14 @@ describe('RepTree Structure Comparison', () => {
     expect(duplicateTree.getAllNodes().length).toBe(originalTree.getAllNodes().length);
   });
 
-  test('trees with different root IDs can never have identical structures', () => {
+  test('independent roots converge after sync and keep both subtrees', () => {
     // Create two trees with different IDs
     const treeA = new RepTree('treeA');
     const treeB = new RepTree('treeB');
 
     // Create roots for each tree - these will have different IDs
-    treeA.createRoot();
-    treeB.createRoot();
+    const rootA = treeA.createRoot();
+    const rootB = treeB.createRoot();
 
     // Print initial tree state
     console.log('\n===== INITIAL STATE =====');
@@ -250,8 +250,11 @@ describe('RepTree Structure Comparison', () => {
     expect(treeA.getAllNodes().length).toBe(treeB.getAllNodes().length);
     expect(treeA.getAllNodes().length).toBe(mergedTree.getAllNodes().length);
 
-    // Independently created roots remain distinct after merge, so these
-    // independently initialized documents are not structurally identical.
-    expect(treeA.compareStructure(treeB)).toBe(false);
+    // Both roots survive. The earlier creating op wins the root lookup.
+    for (const tree of [treeA, treeB, mergedTree]) {
+      expect(tree.root?.id).toBe(rootA.id);
+      expect(tree.getNode(rootB.id)?.children[0].name).toBe('Docs');
+      expect(tree.compareStructure(mergedTree)).toBe(true);
+    }
   });
 });
