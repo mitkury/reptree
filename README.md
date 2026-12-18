@@ -1,43 +1,83 @@
 # RepTree
 
-A replicated tree with properties, in two implementations that converge identically:
+RepTree is a replicated tree for TypeScript and Rust. Use it for a folder hierarchy, a document with nested blocks, or a scene graph. Peers can edit offline, move nodes and sync later without a central server deciding how to merge their changes.
 
-- `js/` is the TypeScript package published to npm as [`reptree`](https://www.npmjs.com/package/reptree). Its README is the user guide.
-- `rust/` is the Rust crate `reptree`: the same CRDT, same ops, same JSON.
-- `conformance/` tests the two against each other.
+Both implementations use the same JSON operations. Your app chooses how to store and send them.
 
-RepTree uses a move-tree CRDT ([Kleppmann et al.](https://martin.kleppmann.com/papers/move-op.pdf)) for structure and last-writer-wins registers for properties. Peers exchange ops in any order and end up with the same tree. Ops written by one implementation can be merged by the other, and a tree saved by either loads identically in both.
+## Get started
 
-Use a unique ID per writer and never reuse an operation ID within a stream.
-Convergence assumes peers eventually receive the same persistent edits and
-their dependencies. It covers parent links, child membership and saved
-properties. Sibling order and temporary drafts can differ.
+For TypeScript or JavaScript, install the [npm package](https://www.npmjs.com/package/reptree). The [TypeScript guide](js/README.md) covers nodes, change events and typed bindings.
 
-If two peers create roots independently, the earliest root move by counter
-then peer ID wins among nodes still parentless. Both subtrees remain accessible
-by ID. To share a single visible tree from the start, replicate the first root
-before editing on other devices.
+```sh
+npm install reptree
+```
 
-## Develop
+For Rust, add the [crate](rust/README.md) from this repository. The example below uses `serde_json` to read and write operations.
 
-```bash
-npm install
+```sh
+cargo add reptree --git https://github.com/mitkury/reptree.git
+cargo add serde_json
+```
+
+## Sync a tree between TypeScript and Rust
+
+Alice creates a project in Node.js and saves its operations. The files in this example stand in for network messages.
+
+```ts
+import { readFileSync, writeFileSync } from "node:fs";
+import { RepTree } from "reptree";
+
+const alice = new RepTree("alice");
+const project = alice.createRoot();
+const task = project.newNamedChild("Write README", { done: false });
+
+writeFileSync("project.json", JSON.stringify(alice.getAllOps()));
+```
+
+Bob loads the same tree in Rust, marks the task complete and sends back just his edit.
+
+```rust
+use reptree::{Op, RepTree};
+use std::fs;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let ops: Vec<Op> = serde_json::from_slice(&fs::read("project.json")?)?;
+    let mut bob = RepTree::from_ops("bob", ops)?;
+    let root = bob.root().unwrap();
+    let task = bob.children_ids(root)[0].to_owned();
+    bob.set_node_property(&task, "done", true);
+
+    fs::write("reply.json", serde_json::to_vec(&bob.pop_local_ops())?)?;
+    Ok(())
+}
+```
+
+Back in Alice's session, the existing task reflects Bob's change.
+
+```ts
+alice.merge(JSON.parse(readFileSync("reply.json", "utf8")));
+console.log(task.getProperty("done")); // true
+```
+
+For ongoing sync, exchange state vectors and use `getMissingOps` in TypeScript or `missing_ops` in Rust to send only the operations the other peer lacks.
+
+## How conflicts resolve
+
+Give each writer a unique peer ID and never reuse an operation ID within a stream. Once peers receive the same persistent edits and their dependencies, they agree on the root, parent links, child membership and saved properties. Sibling order and temporary drafts can differ.
+
+- **Moves** follow the [replicated tree algorithm](https://martin.kleppmann.com/papers/move-op.pdf). Peers replay moves in operation ID order and skip moves that would create a cycle.
+- **Properties** resolve independently per node and key. The highest operation ID wins, ordered by counter and then peer ID.
+- **Roots** are easiest to manage by creating one root and sharing it. If peers create roots independently, the earliest root operation whose node is still parentless wins. The other subtrees remain accessible by ID.
+
+## Development
+
+With Node.js, npm and Rust installed, run these commands from the repository root.
+
+```sh
+npm ci
 npm test
 ```
 
-`npm test` runs the JS suite, the Rust suite (`cargo test`), and the conformance suite. Each can run alone with `npm run test:js`, `npm run test:rust` or `npm run test:conformance`.
+This runs the TypeScript and Rust tests plus the [cross-language suite](conformance/README.md). It checks mixed peers through concurrent edits, delayed and duplicate deliveries, and reloads. The Rust tests also check every delivery order of four moves involving two movable nodes and a root.
 
-## How compatibility is tested
-
-The conformance suite runs random sessions with several peers, half backed by JS and half by Rust. Every peer has a twin in the other implementation that gets exactly the same inputs, and the two are compared after every edit and every merge. Peers edit concurrently (cycles, deletes, moves under parents that haven't arrived, transient edits), exchange ops through shuffled, duplicated and delayed deliveries and through state-vector sync, and must all agree at the end. Saved trees are also loaded in both implementations and compared.
-
-Sessions are also recorded as fixtures in `conformance/fixtures/`, so `cargo test` checks Rust against the JS reference without Node. See `conformance/README.md`.
-
-## Layout
-
-```
-js/            npm package (src, tests, benchmarks)
-rust/          crate (src, tests, examples)
-conformance/   JS vs Rust harness and recorded fixtures
-docs/          design notes and proposals
-```
+[Optional Kani proofs](rust/README.md#verify-cycle-detection-and-state-vector-updates) check cycle detection on four-node forests and state vector updates starting with up to two ranges. They leave convergence over arbitrary edit histories unproven.
